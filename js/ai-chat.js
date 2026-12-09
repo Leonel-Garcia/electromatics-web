@@ -125,6 +125,54 @@ const ElectrIA = {
         return await ElectrIA.callGeminiAPI(input);
     },
 
+    escapeHtml: (str) => {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    },
+
+    formatMessage: (raw) => {
+        const escaped = ElectrIA.escapeHtml(raw);
+        const lines = escaped.split(/\r?\n/);
+        let html = '';
+        let inList = false;
+
+        for (const line of lines) {
+            const listMatch = line.match(/^\s*[-*]\s+(.*)$/);
+            if (listMatch) {
+                if (!inList) {
+                    html += '<ul>';
+                    inList = true;
+                }
+                html += `<li>${listMatch[1]}</li>`;
+            } else {
+                if (inList) {
+                    html += '</ul>';
+                    inList = false;
+                }
+                if (line.trim() === '') {
+                    html += '<br>';
+                } else {
+                    const headingMatch = line.match(/^#{1,3}\s+(.*)$/);
+                    if (headingMatch) {
+                        html += `<strong>${headingMatch[1]}</strong><br>`;
+                    } else {
+                        html += `${line}<br>`;
+                    }
+                }
+            }
+        }
+        if (inList) html += '</ul>';
+
+        return html
+            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*(.+?)\*/g, '<em>$1</em>')
+            .replace(/`([^`]+)`/g, '<code>$1</code>');
+    },
+
     init: () => {
         const container = document.getElementById('chat-widget-container');
         if (!container) return;
@@ -133,9 +181,24 @@ const ElectrIA = {
             <div class="chat-widget">
                 <div class="chat-window" id="chat-window">
                     <div class="chat-header">
-                        <img src="images/electria-avatar.png" alt="ElectrIA" style="width: 40px; height: 40px; border-radius: 50%; margin-right: 10px; vertical-align: middle;">
-                        <h3 style="display: inline-block; margin: 0;">ElectrIA Assistant</h3>
-                        <div class="chat-status"></div>
+                        <div class="chat-header-info">
+                            <img src="images/electria-avatar.png" alt="ElectrIA" class="chat-avatar">
+                            <div class="chat-header-text">
+                                <div class="chat-header-title-row">
+                                    <h3>ElectrIA Assistant</h3>
+                                    <span class="chat-status" title="En línea"></span>
+                                </div>
+                                <span class="chat-subtitle">Fondonorma 200-2009 · LOSSE (Reforma 2026)</span>
+                            </div>
+                        </div>
+                        <div class="chat-header-actions">
+                            <button type="button" class="chat-action-btn" id="chat-expand" title="Ampliar ventana" aria-label="Ampliar ventana">
+                                <i class="fa-solid fa-up-right-and-down-left-from-center"></i>
+                            </button>
+                            <button type="button" class="chat-action-btn" id="chat-close" title="Cerrar" aria-label="Cerrar">
+                                <i class="fa-solid fa-xmark"></i>
+                            </button>
+                        </div>
                     </div>
                     <div class="chat-messages" id="chat-messages">
                         <div class="message bot">
@@ -143,11 +206,11 @@ const ElectrIA = {
                         </div>
                     </div>
                     <div class="chat-input-area">
-                        <input type="text" id="chat-input" placeholder="Escribe tu consulta...">
-                        <button class="chat-send" id="chat-send"><i class="fa-solid fa-paper-plane"></i></button>
+                        <input type="text" id="chat-input" placeholder="Escribe tu consulta sobre Fondonorma o LOSSE 2026...">
+                        <button type="button" class="chat-send" id="chat-send" aria-label="Enviar"><i class="fa-solid fa-paper-plane"></i></button>
                     </div>
                 </div>
-                <div class="chat-toggle" id="chat-toggle">
+                <div class="chat-toggle" id="chat-toggle" title="Consultar a ElectrIA">
                     <img src="images/electria-avatar.png" alt="ElectrIA" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover;">
                 </div>
             </div>
@@ -156,6 +219,8 @@ const ElectrIA = {
         // Event Listeners
         const toggle = document.getElementById('chat-toggle');
         const chatWindow = document.getElementById('chat-window');
+        const expandBtn = document.getElementById('chat-expand');
+        const closeBtn = document.getElementById('chat-close');
         const input = document.getElementById('chat-input');
         const send = document.getElementById('chat-send');
         const messages = document.getElementById('chat-messages');
@@ -165,12 +230,24 @@ const ElectrIA = {
             if (chatWindow.classList.contains('open')) input.focus();
         });
 
+        closeBtn.addEventListener('click', () => {
+            chatWindow.classList.remove('open');
+        });
+
+        expandBtn.addEventListener('click', () => {
+            const isExpanded = chatWindow.classList.toggle('expanded');
+            expandBtn.title = isExpanded ? 'Restaurar tamaño' : 'Ampliar ventana';
+            expandBtn.innerHTML = isExpanded
+                ? '<i class="fa-solid fa-down-left-and-up-right-to-center"></i>'
+                : '<i class="fa-solid fa-up-right-and-down-left-from-center"></i>';
+        });
+
         const sendMessage = async () => {
             const text = input.value.trim();
             if (!text) return;
 
             // User Message
-            messages.innerHTML += `<div class="message user">${text}</div>`;
+            messages.innerHTML += `<div class="message user">${ElectrIA.escapeHtml(text)}</div>`;
             input.value = '';
             messages.scrollTop = messages.scrollHeight;
 
@@ -186,9 +263,7 @@ const ElectrIA = {
             const loadingMsg = document.getElementById(loadingId);
             if (loadingMsg) loadingMsg.remove();
 
-            // Format response (simple markdown to html conversion could be added here if needed)
-            // For now, we just replace newlines with <br>
-            const formattedResponse = response.replace(/\n/g, '<br>');
+            const formattedResponse = ElectrIA.formatMessage(response);
 
             messages.innerHTML += `<div class="message bot">${formattedResponse}</div>`;
             messages.scrollTop = messages.scrollHeight;
