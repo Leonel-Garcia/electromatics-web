@@ -7,4 +7,5 @@ python-jose[cryptography]
 python-multipart
 python-dotenv
 psycopg2-binary
+psycopg[binary]
 requests
