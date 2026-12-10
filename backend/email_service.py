@@ -94,55 +94,128 @@ class EmailService:
         </html>
         """
 
+    def _create_message(self, recipient: str, subject: str, html_content: str) -> MIMEMultipart:
+        msg = MIMEMultipart()
+        msg['From'] = f"{self.sender_name} <{self.sender_email}>"
+        msg['To'] = recipient
+        msg['Subject'] = subject
+        msg.attach(MIMEText(html_content, 'html', 'utf-8'))
+        return msg
+
+    def _connect_smtp(self):
+        """Create and authenticate an SMTP connection (SSL on 465 or STARTTLS otherwise)."""
+        if self.smtp_port == 465:
+            server = smtplib.SMTP_SSL(self.smtp_server, self.smtp_port, timeout=20)
+        else:
+            server = smtplib.SMTP(self.smtp_server, self.smtp_port, timeout=20)
+            server.starttls()
+        server.login(self.sender_email, self.sender_password)
+        return server
+
     def send_email(self, recipient: str, subject: str, html_content: str) -> bool:
-        """Core method to send real email using SMTP"""
+        """Core method to send a single email using SMTP."""
         if self.development_mode:
             logger.info(f"📧 [SIMULADO] Para: {recipient} | Asunto: {subject}")
             return True
 
         try:
-            msg = MIMEMultipart()
-            msg['From'] = f"{self.sender_name} <{self.sender_email}>"
-            msg['To'] = recipient
-            msg['Subject'] = subject
-            
-            msg.attach(MIMEText(html_content, 'html'))
-            
-            # Use SSL for port 465 or regular SMTP with TLS for other ports (like 587)
-            if self.smtp_port == 465:
-                logger.info(f"📧 Usando SMTP_SSL en puerto 465 para {recipient}")
-                with smtplib.SMTP_SSL(self.smtp_server, self.smtp_port) as server:
-                    server.login(self.sender_email, self.sender_password)
-                    server.send_message(msg)
-            else:
-                logger.info(f"📧 Usando SMTP regular en puerto {self.smtp_port} para {recipient}")
-                with smtplib.SMTP(self.smtp_server, self.smtp_port) as server:
-                    server.starttls()
-                    server.login(self.sender_email, self.sender_password)
-                    server.send_message(msg)
-            
+            msg = self._create_message(recipient, subject, html_content)
+            with self._connect_smtp() as server:
+                server.send_message(msg)
+            logger.info(f"✅ Email enviado a {recipient}")
             return True
         except Exception as e:
             logger.error(f"❌ Error enviando email a {recipient}: {str(e)}")
             return False
 
+    def send_welcome_email(self, email: str, user_name: Optional[str] = None) -> bool:
+        """Send an automatic welcome email to newly registered users."""
+        frontend_url = os.getenv("FRONTEND_URL", "https://electromatics.com.ve")
+        title = "¡Bienvenido a Electromatics!"
+        subject = "¡Bienvenido a Electromatics! Tu asistente ElectrIA está listo"
+        content = f"""
+            ¡Es un placer recibirte en <strong>Electromatics</strong>! Tu cuenta ya está activa y lista para usar.
+            <br><br>
+            Soy <strong>ElectrIA</strong>, tu asistente de inteligencia artificial especializado en ingeniería eléctrica y en el marco regulatorio venezolano. Desde ahora tienes acceso a:
+            <br><br>
+            <ul style="padding-left: 20px; margin: 10px 0;">
+                <li style="margin-bottom: 8px;"><strong>Consultor Normativo IA:</strong> Fondonorma 200-2009 (CEN) y la Ley Orgánica del Sistema y Servicio Eléctrico (incluyendo la Reforma 2026 - Gaceta N° 7.094).</li>
+                <li style="margin-bottom: 8px;"><strong>Cálculos y Tableros:</strong> Dimensionamiento de conductores, protecciones, motores y exportación profesional a PDF/Excel.</li>
+                <li style="margin-bottom: 8px;"><strong>Simuladores Interactivos:</strong> Factor de potencia, transformadores, RLC, PID y más.</li>
+            </ul>
+            <br>
+            <a href="{frontend_url}" style="display: inline-block; background: #00e5ff; color: #000; padding: 12px 26px; border-radius: 10px; text-decoration: none; font-weight: bold;">Ir a Electromatics</a>
+        """
+        html_content = self.get_electria_template(title, content, user_name)
+        return self.send_email(email, subject, html_content)
+
     def send_verification_email(self, email: str, token: str, user_name: Optional[str] = None) -> bool:
+        frontend_url = os.getenv("FRONTEND_URL", "https://electromatics.com.ve")
         title = "Verificación de Cuenta"
         content = f"""
             ¡Bienvenido a la comunidad de Electromatics! Estoy aquí para asistirte en tus cálculos y validaciones eléctricas.
             <br><br>
             Para comenzar a utilizar todas mis funciones, por favor verifica tu cuenta haciendo clic en el siguiente enlace:
             <br><br>
-            <a href="http://localhost:8000/verify?token={token}" style="display: inline-block; background: #00e5ff; color: #000; padding: 12px 25px; border-radius: 10px; text-decoration: none; font-weight: bold;">Verificar mi Cuenta</a>
+            <a href="{frontend_url}/verify?token={token}" style="display: inline-block; background: #00e5ff; color: #000; padding: 12px 25px; border-radius: 10px; text-decoration: none; font-weight: bold;">Verificar mi Cuenta</a>
         """
         html_content = self.get_electria_template(title, content, user_name)
         return self.send_email(email, title, html_content)
 
     def send_broadcast_email(self, email: str, subject: str, message: str, user_name: Optional[str] = None) -> bool:
-        # Convert simple line breaks to <br> if needed
         formatted_message = message.replace('\n', '<br>')
         html_content = self.get_electria_template(subject, formatted_message, user_name)
         return self.send_email(email, subject, html_content)
+
+    def send_bulk_emails(self, users: list, subject: str, message: str) -> dict:
+        """Send broadcast emails reusing a single SMTP session for reliability and speed."""
+        if self.development_mode:
+            logger.warning("⚠️ Intento de envío masivo en MODO SIMULACIÓN (SMTP_PASSWORD no configurado).")
+            return {
+                "simulated": True,
+                "sent": 0,
+                "failed": len(users),
+                "errors": ["SMTP_PASSWORD no configurado en el servidor (modo simulación)."]
+            }
+
+        formatted_message = message.replace('\n', '<br>')
+        sent = 0
+        failed = 0
+        errors = []
+
+        try:
+            with self._connect_smtp() as server:
+                for user in users:
+                    recipient = getattr(user, "email", None)
+                    user_name = getattr(user, "full_name", None)
+                    if not recipient:
+                        continue
+                    try:
+                        html_content = self.get_electria_template(subject, formatted_message, user_name)
+                        msg = self._create_message(recipient, subject, html_content)
+                        server.send_message(msg)
+                        sent += 1
+                    except Exception as item_err:
+                        failed += 1
+                        err_msg = f"{recipient}: {str(item_err)}"
+                        logger.error(f"❌ Error enviando broadcast a {err_msg}")
+                        if len(errors) < 5:
+                            errors.append(err_msg)
+        except Exception as conn_err:
+            logger.error(f"❌ Error de conexión SMTP en envío masivo: {str(conn_err)}")
+            return {
+                "simulated": False,
+                "sent": sent,
+                "failed": len(users) - sent,
+                "errors": [str(conn_err)]
+            }
+
+        return {
+            "simulated": False,
+            "sent": sent,
+            "failed": failed,
+            "errors": errors
+        }
 
 
 # Global email service instance

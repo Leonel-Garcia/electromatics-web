@@ -380,11 +380,54 @@ const AdminDashboard = {
         templates: {
             welcome: {
                 subject: "¡Bienvenido a Electromatics! La ingeniería eléctrica del futuro ya está aquí.",
-                body: `¡Es un placer saludarte! Soy <b>ElectrIA</b>, el agente de inteligencia artificial de <b>Electromatics</b>, y desde este momento seré tu mano derecha en cada proyecto.<br><br>Mi misión es potenciar tu productividad mediante cálculos precisos y validaciones técnicas automatizadas. A partir de ahora, tienes acceso a herramientas diseñadas para ingenieros que no se conforman con lo convencional:<br><br><ul><li><b>Cálculos Inteligentes:</b> Resultados instantáneos bajo normas internacionales.</li><li><b>Gestión de Proyectos:</b> Organiza tus cuadros de carga y análisis de forma centralizada.</li><li><b>Asistencia 24/7:</b> Estoy aquí para resolver dudas técnicas y optimizar tus diseños en tiempo real.</li></ul><br>Estoy lista para comenzar a trabajar contigo. ¿Qué proyecto tenemos hoy en la mesa?`
+                body: `¡Es un placer saludarte! Soy <b>ElectrIA</b>, el agente de inteligencia artificial de <b>Electromatics</b>, y desde este momento seré tu mano derecha en cada proyecto.<br><br>Mi misión es potenciar tu productividad mediante cálculos precisos y validaciones técnicas automatizadas. A partir de ahora, tienes acceso a herramientas diseñadas para ingenieros:<br><br><ul><li><b>Cálculos Inteligentes:</b> Dimensionamiento bajo Fondonorma 200-2009 (CEN) con exportación profesional a PDF y Excel.</li><li><b>Asistencia Normativa Actualizada:</b> Consultas sobre Fondonorma 200-2009 y la Ley Orgánica del Sistema y Servicio Eléctrico (LOSSE, Reforma 2026 - Gaceta N° 7.094).</li><li><b>Simuladores Interactivos:</b> Transformadores, factor de potencia, circuitos RLC, control PID y tableros.</li></ul><br>Estoy lista para comenzar a trabajar contigo. ¿Qué proyecto tenemos hoy en la mesa?`
             },
             features: {
-                subject: "¡Nuevas Capacidades! He actualizado mis algoritmos para servirte mejor.",
-                body: `¡Hola! Como tu asistente IA, mi aprendizaje nunca se detiene. Hoy quiero compartir contigo las nuevas herramientas que he implementado para llevar la calidad de tus entregas a un nivel superior:<br><br>1. <b>Exportación Excel Avanzada:</b> Combinación inteligente de celdas para circuitos multi-polares, asegurando una lectura técnica impecable.<br>2. <b>Reportes PDF Profesionales:</b> Encabezados repetitivos automáticos para conservar la identidad de tu proyecto en cada página.<br>3. <b>Optimización de Jerarquía:</b> Reposicionamiento de interruptores principales para facilitar la revisión técnica.<br><br>Estas mejoras ya están disponibles en tu panel de control. Te invito a probar la nueva precisión de mis cálculos hoy mismo.`
+                subject: "¡Novedades en Electromatics! ElectrIA actualizada con la Reforma LOSSE 2026",
+                body: `¡Hola! Como tu asistente IA, mi aprendizaje nunca se detiene. Hoy quiero compartir contigo las últimas novedades disponibles en <b>Electromatics</b>:<br><br>1. <b>Reforma LOSSE 2026 (Gaceta N° 7.094):</b> ElectrIA ya conoce los cambios del 19/11/2026 (Superintendencia del SEN, Centro Nacional de Gestión, apertura a empresas mixtas/privadas, autogeneración, almacenamiento y derechos de usuarios).<br>2. <b>Nueva Ventana de ElectrIA:</b> Interfaz ampliada y más moderna para leer cálculos, artículos y explicaciones con total comodidad.<br>3. <b>Exportación Profesional PDF y Excel:</b> Reportes técnicos y cuadros de carga optimizados.<br><br>Te invito a ingresar hoy mismo y probar estas mejoras con ElectrIA.`
+            }
+        },
+
+        stripHtml(html) {
+            const tmp = document.createElement('div');
+            tmp.innerHTML = String(html || '')
+                .replace(/<br\s*\/?>/gi, '\n')
+                .replace(/<\/(p|div|li|ul|ol)>/gi, '\n');
+            return (tmp.textContent || tmp.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
+        },
+
+        async checkEmailHealth() {
+            const badge = document.getElementById('smtp-status-badge');
+            if (!badge) return;
+            try {
+                const health = await AdminDashboard.helpers.apiRequest('/health/email');
+                if (health.status === 'operational') {
+                    badge.innerHTML = `<i class="fa-solid fa-circle-check" style="color: #00e676;"></i> SMTP Activo (${health.sender})`;
+                    badge.style.color = '#a7f3d0';
+                } else {
+                    badge.innerHTML = `<i class="fa-solid fa-triangle-exclamation" style="color: #ffb300;"></i> Modo Simulación (sin SMTP_PASSWORD en servidor)`;
+                    badge.style.color = '#fde68a';
+                }
+            } catch (error) {
+                badge.innerHTML = `<i class="fa-solid fa-circle-xmark" style="color: #ff5252;"></i> No se pudo verificar SMTP`;
+                badge.style.color = '#fca5a5';
+            }
+        },
+
+        async sendTestEmail() {
+            const btn = document.getElementById('btn-test-email');
+            if (!btn) return;
+            const originalHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Probando...';
+            try {
+                const res = await AdminDashboard.helpers.apiRequest('/admin/test-email', { method: 'POST' });
+                AdminDashboard.helpers.showToast(res.message, res.success ? 'success' : 'error');
+            } catch (error) {
+                AdminDashboard.helpers.showToast(`Error en prueba SMTP: ${error.message}`, 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = originalHtml;
             }
         },
 
@@ -491,12 +534,15 @@ const AdminDashboard = {
                     body: JSON.stringify({ subject, message, target })
                 });
 
-                AdminDashboard.helpers.showToast(response.message, 'success');
-                
-                // Reset form
-                document.getElementById('broadcast-subject').value = '';
-                document.getElementById('broadcast-message').value = '';
-                
+                if (!response.success) {
+                    AdminDashboard.helpers.showToast(response.message || 'No se pudieron enviar los correos', 'error');
+                } else {
+                    AdminDashboard.helpers.showToast(response.message, 'success');
+                    // Reset form only when actually sent
+                    document.getElementById('broadcast-subject').value = '';
+                    document.getElementById('broadcast-message').value = '';
+                }
+
                 btn.disabled = false;
                 btn.innerHTML = originalText;
             } catch (error) {
@@ -510,7 +556,8 @@ const AdminDashboard = {
             try {
                 const target = document.getElementById('broadcast-target').value;
                 const subject = encodeURIComponent(document.getElementById('broadcast-subject').value || 'Comunicado de Electromatics');
-                const body = encodeURIComponent(document.getElementById('broadcast-message').value || '');
+                const rawBody = document.getElementById('broadcast-message').value || '';
+                const body = encodeURIComponent(this.stripHtml(rawBody));
                 
                 // Get emails based on target
                 let endpoint = '/admin/users?skip=0&limit=10000';
@@ -647,6 +694,9 @@ const AdminDashboard = {
             // Load all users
             await this.users.loadAll();
 
+            // Check real SMTP status
+            await this.messaging.checkEmailHealth();
+
             // Status indication for ElectrIA messaging
             const messageHeader = document.querySelector('h2 > .fa-paper-plane').parentElement;
             if (messageHeader) {
@@ -682,6 +732,10 @@ const AdminDashboard = {
         document.getElementById('btn-broadcast-app').addEventListener('click', () => this.messaging.sendBroadcast());
         document.getElementById('btn-preview-broadcast').addEventListener('click', () => this.messaging.showPreview());
         document.getElementById('btn-copy-bcc').addEventListener('click', () => this.messaging.copyBCC());
+        const testEmailBtn = document.getElementById('btn-test-email');
+        if (testEmailBtn) {
+            testEmailBtn.addEventListener('click', () => this.messaging.sendTestEmail());
+        }
 
         // Modal
         document.getElementById('editUserForm').addEventListener('submit', this.modal.handleSubmit);
@@ -694,7 +748,7 @@ const AdminDashboard = {
                 modal.style.display = 'none';
             }
             if (event.target === previewModal) {
-                previewModal.style.display = 'none';
+                previewModal.classList.remove('active');
             }
         };
     }

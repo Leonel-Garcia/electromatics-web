@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 # Load environment variables from .env file FIRST
 load_dotenv()
 
-from fastapi import FastAPI, Depends, HTTPException, status, Request, Response
+from fastapi import FastAPI, Depends, HTTPException, status, Request, Response, BackgroundTasks
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.middleware.cors import CORSMiddleware
@@ -78,7 +78,7 @@ async def cors_middleware(request: Request, call_next):
         )
 
 @app.post("/register", response_model=schemas.User)
-def register_user(user: schemas.UserCreate, db: Session = Depends(database.get_db)):
+def register_user(user: schemas.UserCreate, background_tasks: BackgroundTasks, db: Session = Depends(database.get_db)):
     logger.info(f"Attempting to register user: {user.email}")
     db_user = db.query(models.User).filter(models.User.email == user.email).first()
     if db_user:
@@ -106,10 +106,10 @@ def register_user(user: schemas.UserCreate, db: Session = Depends(database.get_d
     db.commit()
     db.refresh(new_user)
     
-    # Send verification email (in dev mode, this logs to console)
-    email_service.send_verification_email(
+    # Send automatic welcome email in background so registration stays fast
+    background_tasks.add_task(
+        email_service.send_welcome_email,
         email=new_user.email,
-        token=verification_token,
         user_name=new_user.full_name
     )
     
@@ -407,21 +407,75 @@ def broadcast_message(
     if not users:
         return {"success": False, "message": "No users found for this target"}
     
-    # Send emails (using email service with ElectrIA template)
-    success_count = 0
-    for user in users:
-        if email_service.send_broadcast_email(
-            email=user.email,
-            subject=broadcast.subject,
-            message=broadcast.message,
-            user_name=user.full_name
-        ):
-            success_count += 1
-    
+    # Send emails reusing a single SMTP session with real error reporting
+    result = email_service.send_bulk_emails(
+        users=users,
+        subject=broadcast.subject,
+        message=broadcast.message
+    )
+
+    if result["simulated"]:
+        return {
+            "success": False,
+            "simulated": True,
+            "message": "El servidor está en MODO SIMULACIÓN (falta SMTP_PASSWORD). No se enviaron correos reales.",
+            "count": 0,
+            "failed": result["failed"],
+            "errors": result["errors"]
+        }
+
+    if result["sent"] == 0:
+        err_detail = result["errors"][0] if result["errors"] else "Error desconocido de SMTP"
+        return {
+            "success": False,
+            "simulated": False,
+            "message": f"No se pudo enviar ningún correo desde {email_service.sender_email}. Detalle: {err_detail}",
+            "count": 0,
+            "failed": result["failed"],
+            "errors": result["errors"]
+        }
+
+    partial_note = f" ({result['failed']} fallidos)" if result["failed"] > 0 else ""
     return {
-        "success": True, 
-        "message": f"Mensaje de ElectrIA enviado desde {email_service.sender_email} exitosamente a {success_count} usuarios.",
-        "count": success_count
+        "success": True,
+        "simulated": False,
+        "message": f"Mensaje de ElectrIA enviado desde {email_service.sender_email} a {result['sent']} usuarios{partial_note}.",
+        "count": result["sent"],
+        "failed": result["failed"],
+        "errors": result["errors"]
+    }
+
+
+@app.post("/admin/test-email")
+def send_test_email(current_user: models.User = Depends(auth.get_current_user)):
+    """
+    Send a test welcome email to the currently logged-in admin to verify SMTP delivery.
+    """
+    if not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    if email_service.development_mode:
+        return {
+            "success": False,
+            "simulated": True,
+            "message": "Modo simulación activo: falta configurar SMTP_PASSWORD en el servidor."
+        }
+
+    ok = email_service.send_welcome_email(
+        email=current_user.email,
+        user_name=current_user.full_name
+    )
+    if not ok:
+        return {
+            "success": False,
+            "simulated": False,
+            "message": f"Falló el envío de prueba a {current_user.email}. Revisa los logs SMTP del backend."
+        }
+
+    return {
+        "success": True,
+        "simulated": False,
+        "message": f"Correo de prueba enviado exitosamente a {current_user.email}."
     }
 
 @app.post("/analytics/visit")
