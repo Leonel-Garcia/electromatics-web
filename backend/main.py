@@ -18,6 +18,8 @@ import requests
 import pydantic
 import migrations
 import json
+import uuid
+from types import SimpleNamespace
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -380,70 +382,112 @@ def delete_user(
     return {"success": True, "message": "User deleted successfully"}
 
 
+broadcast_jobs = {}
+
+
+def _run_broadcast_job(job_id: str, recipients: list, subject: str, message: str):
+    """Background worker for mass broadcast emails with live progress tracking."""
+    job = broadcast_jobs[job_id]
+
+    def on_progress(sent: int, failed: int, errors: list):
+        job["sent"] = sent
+        job["failed"] = failed
+        job["errors"] = list(errors)
+
+    result = email_service.send_bulk_emails(
+        users=recipients,
+        subject=subject,
+        message=message,
+        progress_callback=on_progress
+    )
+    job["sent"] = result["sent"]
+    job["failed"] = result["failed"]
+    job["errors"] = result["errors"]
+    job["status"] = "failed" if result["sent"] == 0 and result["failed"] > 0 else "completed"
+
+
 @app.post("/admin/broadcast")
 def broadcast_message(
     broadcast: schemas.BroadcastRequest,
+    background_tasks: BackgroundTasks,
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
 ):
     """
-    Send a broadcast message to a group of users.
-    Admin only endpoint.
+    Queue a mass broadcast email job in the background so large lists (e.g. 174+ users)
+    never hit HTTP/Render timeouts, and return a job_id for live progress polling.
     """
     if not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Not authorized")
-    
+
+    if email_service.development_mode:
+        return {
+            "success": False,
+            "simulated": True,
+            "message": "El servidor está en MODO SIMULACIÓN (falta SMTP_PASSWORD). No se enviaron correos reales.",
+            "count": 0
+        }
+
     # Base query
     query = db.query(models.User)
-    
+
     # Filter by target
     if broadcast.target == 'premium':
         query = query.filter(models.User.is_premium == True)
     elif broadcast.target == 'admin':
         query = query.filter(models.User.is_admin == True)
-    
+
     users = query.all()
-    
+
     if not users:
         return {"success": False, "message": "No users found for this target"}
-    
-    # Send emails reusing a single SMTP session with real error reporting
-    result = email_service.send_bulk_emails(
-        users=users,
-        subject=broadcast.subject,
-        message=broadcast.message
+
+    # Detach simple recipient data before closing DB session
+    recipients = [
+        SimpleNamespace(email=u.email, full_name=u.full_name)
+        for u in users if u.email
+    ]
+
+    job_id = str(uuid.uuid4())
+    broadcast_jobs[job_id] = {
+        "status": "running",
+        "total": len(recipients),
+        "sent": 0,
+        "failed": 0,
+        "errors": []
+    }
+
+    background_tasks.add_task(
+        _run_broadcast_job,
+        job_id,
+        recipients,
+        broadcast.subject,
+        broadcast.message
     )
 
-    if result["simulated"]:
-        return {
-            "success": False,
-            "simulated": True,
-            "message": "El servidor está en MODO SIMULACIÓN (falta SMTP_PASSWORD). No se enviaron correos reales.",
-            "count": 0,
-            "failed": result["failed"],
-            "errors": result["errors"]
-        }
-
-    if result["sent"] == 0:
-        err_detail = result["errors"][0] if result["errors"] else "Error desconocido de SMTP"
-        return {
-            "success": False,
-            "simulated": False,
-            "message": f"No se pudo enviar ningún correo desde {email_service.sender_email}. Detalle: {err_detail}",
-            "count": 0,
-            "failed": result["failed"],
-            "errors": result["errors"]
-        }
-
-    partial_note = f" ({result['failed']} fallidos)" if result["failed"] > 0 else ""
     return {
         "success": True,
-        "simulated": False,
-        "message": f"Mensaje de ElectrIA enviado desde {email_service.sender_email} a {result['sent']} usuarios{partial_note}.",
-        "count": result["sent"],
-        "failed": result["failed"],
-        "errors": result["errors"]
+        "queued": True,
+        "job_id": job_id,
+        "total": len(recipients),
+        "message": f"Envío masivo iniciado en segundo plano para {len(recipients)} usuarios..."
     }
+
+
+@app.get("/admin/broadcast/{job_id}")
+def get_broadcast_status(
+    job_id: str,
+    current_user: models.User = Depends(auth.get_current_user)
+):
+    """Return live progress for a background broadcast job."""
+    if not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    job = broadcast_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Broadcast job not found")
+
+    return job
 
 
 @app.post("/admin/test-email")

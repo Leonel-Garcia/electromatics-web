@@ -536,13 +536,19 @@ const AdminDashboard = {
 
                 if (!response.success) {
                     AdminDashboard.helpers.showToast(response.message || 'No se pudieron enviar los correos', 'error');
-                } else {
-                    AdminDashboard.helpers.showToast(response.message, 'success');
-                    // Reset form only when actually sent
-                    document.getElementById('broadcast-subject').value = '';
-                    document.getElementById('broadcast-message').value = '';
+                    btn.disabled = false;
+                    btn.innerHTML = originalText;
+                    return;
                 }
 
+                if (response.queued && response.job_id) {
+                    await this.pollBroadcastJob(response.job_id, btn, originalText);
+                    return;
+                }
+
+                AdminDashboard.helpers.showToast(response.message, 'success');
+                document.getElementById('broadcast-subject').value = '';
+                document.getElementById('broadcast-message').value = '';
                 btn.disabled = false;
                 btn.innerHTML = originalText;
             } catch (error) {
@@ -550,6 +556,38 @@ const AdminDashboard = {
                 document.getElementById('btn-broadcast-app').disabled = false;
                 document.getElementById('btn-broadcast-app').innerHTML = '<i class="fa-solid fa-satellite-dish"></i> Emitir vía ElectrIA';
             }
+        },
+
+        async pollBroadcastJob(jobId, btn, originalText) {
+            const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+            const maxPolls = 180; // up to ~6 minutes
+
+            for (let i = 0; i < maxPolls; i++) {
+                const job = await AdminDashboard.helpers.apiRequest(`/admin/broadcast/${jobId}`);
+                const processed = (job.sent || 0) + (job.failed || 0);
+                btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Enviando ${processed}/${job.total}...`;
+
+                if (job.status === 'completed' || job.status === 'failed') {
+                    if (job.sent === 0 && job.failed > 0) {
+                        const errDetail = (job.errors && job.errors[0]) ? ` Detalle: ${job.errors[0]}` : '';
+                        AdminDashboard.helpers.showToast(`No se pudo enviar ningún correo.${errDetail}`, 'error');
+                    } else {
+                        const partial = job.failed > 0 ? ` (${job.failed} fallidos)` : '';
+                        AdminDashboard.helpers.showToast(`Mensaje enviado a ${job.sent} de ${job.total} usuarios${partial}.`, 'success');
+                        document.getElementById('broadcast-subject').value = '';
+                        document.getElementById('broadcast-message').value = '';
+                    }
+                    btn.disabled = false;
+                    btn.innerHTML = originalText;
+                    return;
+                }
+
+                await delay(2000);
+            }
+
+            AdminDashboard.helpers.showToast('El envío continúa en segundo plano en el servidor.', 'info');
+            btn.disabled = false;
+            btn.innerHTML = originalText;
         },
 
         async openExternal(provider) {

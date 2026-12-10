@@ -167,8 +167,8 @@ class EmailService:
         html_content = self.get_electria_template(subject, formatted_message, user_name)
         return self.send_email(email, subject, html_content)
 
-    def send_bulk_emails(self, users: list, subject: str, message: str) -> dict:
-        """Send broadcast emails reusing a single SMTP session for reliability and speed."""
+    def send_bulk_emails(self, users: list, subject: str, message: str, progress_callback=None) -> dict:
+        """Send broadcast emails in batches, reconnecting every 50 emails and reporting progress."""
         if self.development_mode:
             logger.warning("⚠️ Intento de envío masivo en MODO SIMULACIÓN (SMTP_PASSWORD no configurado).")
             return {
@@ -182,33 +182,69 @@ class EmailService:
         sent = 0
         failed = 0
         errors = []
+        batch_size = 50
+        server = None
 
         try:
-            with self._connect_smtp() as server:
-                for user in users:
-                    recipient = getattr(user, "email", None)
-                    user_name = getattr(user, "full_name", None)
-                    if not recipient:
-                        continue
+            for idx, user in enumerate(users):
+                recipient = getattr(user, "email", None)
+                user_name = getattr(user, "full_name", None)
+                if not recipient:
+                    continue
+
+                # Open or refresh SMTP connection every batch_size emails to avoid Gmail limits
+                if server is None or (idx > 0 and idx % batch_size == 0):
+                    if server is not None:
+                        try:
+                            server.quit()
+                        except Exception:
+                            pass
+                    server = self._connect_smtp()
+
+                html_content = self.get_electria_template(subject, formatted_message, user_name)
+                msg = self._create_message(recipient, subject, html_content)
+
+                try:
+                    server.send_message(msg)
+                    sent += 1
+                except smtplib.SMTPServerDisconnected:
+                    # Reconnect once and retry this recipient
+                    logger.warning(f"🔄 Reconectando SMTP al enviar a {recipient}...")
+                    server = self._connect_smtp()
                     try:
-                        html_content = self.get_electria_template(subject, formatted_message, user_name)
-                        msg = self._create_message(recipient, subject, html_content)
                         server.send_message(msg)
                         sent += 1
-                    except Exception as item_err:
+                    except Exception as retry_err:
                         failed += 1
-                        err_msg = f"{recipient}: {str(item_err)}"
-                        logger.error(f"❌ Error enviando broadcast a {err_msg}")
-                        if len(errors) < 5:
-                            errors.append(err_msg)
+                        if len(errors) < 10:
+                            errors.append(f"{recipient}: {str(retry_err)}")
+                except Exception as item_err:
+                    failed += 1
+                    err_msg = f"{recipient}: {str(item_err)}"
+                    logger.error(f"❌ Error enviando broadcast a {err_msg}")
+                    if len(errors) < 10:
+                        errors.append(err_msg)
+
+                if progress_callback:
+                    progress_callback(sent, failed, errors)
+
         except Exception as conn_err:
             logger.error(f"❌ Error de conexión SMTP en envío masivo: {str(conn_err)}")
+            failed = len(users) - sent
+            if len(errors) < 10:
+                errors.append(str(conn_err))
             return {
                 "simulated": False,
                 "sent": sent,
-                "failed": len(users) - sent,
-                "errors": [str(conn_err)]
+                "failed": failed,
+                "errors": errors
             }
+        finally:
+            if server is not None:
+                try:
+                    server.quit()
+                except Exception:
+                    pass
 
         return {
             "simulated": False,
