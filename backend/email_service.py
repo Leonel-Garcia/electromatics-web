@@ -29,6 +29,7 @@ class EmailService:
         self.smtp_server = os.getenv("SMTP_SERVER", "smtp.gmail.com")
         self.smtp_port = int(os.getenv("SMTP_PORT", "587"))
         self.sender_name = "ElectrIA (Electromatics)"
+        self.last_error: Optional[str] = None
         
         # If no password is provided, we stay in simulation mode
         self.development_mode = not bool(self.sender_password)
@@ -114,6 +115,7 @@ class EmailService:
 
     def send_email(self, recipient: str, subject: str, html_content: str) -> bool:
         """Core method to send a single email using SMTP."""
+        self.last_error = None
         if self.development_mode:
             logger.info(f"📧 [SIMULADO] Para: {recipient} | Asunto: {subject}")
             return True
@@ -125,7 +127,8 @@ class EmailService:
             logger.info(f"✅ Email enviado a {recipient}")
             return True
         except Exception as e:
-            logger.error(f"❌ Error enviando email a {recipient}: {str(e)}")
+            self.last_error = str(e)
+            logger.error(f"❌ Error enviando email a {recipient}: {self.last_error}")
             return False
 
     def send_welcome_email(self, email: str, user_name: Optional[str] = None) -> bool:

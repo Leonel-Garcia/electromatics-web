@@ -510,10 +510,11 @@ def send_test_email(current_user: models.User = Depends(auth.get_current_user)):
         user_name=current_user.full_name
     )
     if not ok:
+        detail = email_service.last_error or "Sin detalle (revisa los logs SMTP del backend)"
         return {
             "success": False,
             "simulated": False,
-            "message": f"Falló el envío de prueba a {current_user.email}. Revisa los logs SMTP del backend."
+            "message": f"Falló el envío de prueba a {current_user.email}. Error SMTP: {detail}"
         }
 
     return {
